@@ -67,7 +67,7 @@ if ($cand.Count -eq 1) {
     if (Ask-YesNo 'Is this the virtual screen?') { $virtIdx = $cand[0] }
 }
 while ($virtIdx -lt 0) {
-    $a = (Read-Host ('Enter the number of the VIRTUAL screen (1-{0})' -f $mons.Count)).Trim()
+    $a = (Ask 'Number of the VIRTUAL screen' ('1-{0}' -f $mons.Count)).Trim()
     $n = 0
     if ([int]::TryParse($a, [ref]$n) -and $n -ge 1 -and $n -le $mons.Count) { $virtIdx = $n - 1 }
     else { Say 'Not a valid number.' 'Yellow' }

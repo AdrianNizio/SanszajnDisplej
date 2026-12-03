@@ -21,9 +21,31 @@ $tpl  = Join-Path $dir 'virtual.template.cfg'
 $snap = Join-Path $dir 'snapshot.cfg'
 $log  = Join-Path $dir 'display-switch.log'
 
+# Every line goes to the log file AND to this window, so whoever is watching sees exactly what is
+# happening while the screens switch.
 function Log([string]$msg) {
     "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') [$Mode] $msg" | Add-Content -Path $log
+    $color = if ($msg -match '^(ERROR|SAFE REVERT FAILED)') { 'Red' }
+             elseif ($msg -match '^WARNING|^attempt \d') { 'Yellow' }
+             elseif ($msg -match '^(final state|restore finished|virtual display .* disabled|physical screens disabled)') { 'Green' }
+             else { 'Gray' }
+    try { Write-Host ("  {0}  {1}" -f (Get-Date -Format 'HH:mm:ss'), $msg) -ForegroundColor $color } catch { }
 }
+
+$what = @{
+    Prepare = 'Saving the current screen layout'
+    Start   = 'Switching to the virtual display for streaming'
+    Restore = 'Switching back to your physical displays'
+}
+try { $Host.UI.RawUI.WindowTitle = "Sunshine display switch - $Mode" } catch { }
+try {
+    Write-Host ''
+    Write-Host "  Sunshine display switch - $Mode" -ForegroundColor White
+    Write-Host "  $($what[$Mode]). Your screens may flicker or go black for a moment." -ForegroundColor Gray
+    Write-Host "  This window closes by itself when done. Full log: $log" -ForegroundColor DarkGray
+    Write-Host ''
+}
+catch { }
 
 function Run-Mmt([string[]]$MmtArgs) {
     $quoted = $MmtArgs | ForEach-Object { if ($_ -match '\s') { '"' + $_ + '"' } else { $_ } }
@@ -154,7 +176,7 @@ function Restart-Vdd {
     if ($devs.Count -eq 0) { Log 'WARNING: no VDD device found to restart'; return $false }
     try {
         foreach ($d in $devs) { Disable-PnpDevice -InstanceId $d.InstanceId -Confirm:$false -ErrorAction Stop }
-        Start-Sleep -Seconds 3
+        Start-Sleep -Seconds 2
         foreach ($d in $devs) { Enable-PnpDevice -InstanceId $d.InstanceId -Confirm:$false -ErrorAction Stop }
         return $true
     }
@@ -207,7 +229,13 @@ if ((Get-Process -Id $PID).SessionId -eq 0) {
 $mutex = New-Object System.Threading.Mutex($false, 'Global\SunshineDisplaySwitch')
 $haveLock = $false
 try {
-    try { $haveLock = $mutex.WaitOne([TimeSpan]::FromSeconds(120)) }
+    try {
+        $haveLock = $mutex.WaitOne(0)
+        if (-not $haveLock) {
+            Log 'another display switch is still running, waiting for it to finish (up to 120 s)'
+            $haveLock = $mutex.WaitOne([TimeSpan]::FromSeconds(120))
+        }
+    }
     catch [System.Threading.AbandonedMutexException] { $haveLock = $true }
     if (-not $haveLock) { throw 'another display switch is still running after 120 s, giving up' }
 
@@ -224,6 +252,7 @@ try {
         Start-Sleep -Seconds 3
     }
 
+    Log 'reading the current screen layout'
     $snapBlocks = Save-Snapshot
 
     # Re-point the template at the live monitors (IDs can be renumbered) and save it if anything changed.
@@ -271,23 +300,31 @@ try {
 
         if ($Mode -eq 'Start') {
             # 1) Turn the virtual display on FIRST, so Windows never ends up with zero active screens.
+            Log 'turning the virtual display on'
             $isVirtualOn = { param($s) [bool](Get-ActiveVirtual $s) }
             $awake = if ($vddWasOff) { Wait-Layout $isVirtualOn 15 } else { Save-Snapshot }
 
-            # /enable can be ignored right after a restore, so retry, then fall back to Windows' own /extend,
-            # then as a last resort restart the VDD device itself.
-            for ($attempt = 1; $attempt -le 5 -and -not (& $isVirtualOn $awake); $attempt++) {
+            # One quick /enable. When it is ignored (typical right after a Restore) more /enable or /extend
+            # attempts never helped in practice - only restarting the VDD device did - so go to that at once
+            # instead of burning ~30 s first. /enable again and Windows' own /extend stay as late fallbacks.
+            for ($attempt = 1; $attempt -le 4 -and -not (& $isVirtualOn $awake); $attempt++) {
                 $vName = (Get-NameMap $awake)[$script:virtualId]
-                if ($attempt -le 2 -or $attempt -eq 4) { Run-Mmt '/enable', $vName }
-                elseif ($attempt -eq 3) {
-                    Log 'virtual still off after /enable, trying DisplaySwitch /extend'
-                    Start-Process -FilePath "$env:windir\System32\DisplaySwitch.exe" -ArgumentList '/extend' -Wait
+                $timeout = 5
+                switch ($attempt) {
+                    1 { Run-Mmt '/enable', $vName; $timeout = 4 }
+                    2 {
+                        Log 'virtual still off after /enable, restarting the VDD device'
+                        if (Restart-Vdd) { Log 'VDD device restarted' } else { Log 'WARNING: VDD restart did not happen' }
+                        $timeout = 12
+                    }
+                    3 { Run-Mmt '/enable', $vName }
+                    4 {
+                        Log 'virtual still off after the VDD restart, trying DisplaySwitch /extend'
+                        Start-Process -FilePath "$env:windir\System32\DisplaySwitch.exe" -ArgumentList '/extend' -Wait
+                        $timeout = 6
+                    }
                 }
-                else {
-                    Log 'virtual still off after /extend, restarting the VDD device as a last resort'
-                    if (Restart-Vdd) { Log 'VDD device restarted' } else { Log 'WARNING: VDD restart did not happen' }
-                }
-                $awake = Wait-Layout $isVirtualOn $(if ($attempt -eq 5) { 15 } else { 6 })
+                $awake = Wait-Layout $isVirtualOn $timeout
                 if (-not (& $isVirtualOn $awake)) { Log "attempt ${attempt}: virtual display not active yet" }
             }
             if (-not (& $isVirtualOn $awake)) {
@@ -295,10 +332,12 @@ try {
             }
 
             # 2) Make it primary (names may have changed now that it is on).
+            Log 'virtual display is on, making it the main display'
             Run-Mmt '/SetPrimary', (Get-NameMap $awake)[$script:virtualId]
 
             # 3) Turn the physical screens off - verified and retried, because /disable is sometimes ignored.
             $noPhysical = { param($s) @(Get-ActivePhysical $s).Count -eq 0 }
+            Log 'turning the physical screens off'
             $now = Save-Snapshot
             for ($attempt = 1; $attempt -le 3 -and -not (& $noPhysical $now); $attempt++) {
                 $physNames = @(Get-ActivePhysical $now | ForEach-Object { $_.Name })
@@ -311,12 +350,14 @@ try {
             # 4) Apply resolution/position from the template now that the virtual display is the only one on.
             Resolve-Ids $tplBlocks $now | Out-Null
             Write-Cfg $virt $tplBlocks
+            Log 'applying the virtual display resolution and refresh rate'
             Run-Mmt '/LoadConfig', $virt
             $final = Wait-Layout { param($s) (Get-ActiveVirtual $s) -and @(Get-ActivePhysical $s).Count -eq 0 } 6
 
             # /LoadConfig can wake a physical screen again; one more verified /disable if it did.
             $left = @(Get-ActivePhysical $final)
             if ($left.Count -gt 0 -and (Get-ActiveVirtual $final)) {
+                Log "a physical screen came back on ($(@($left | ForEach-Object { $_.Name }) -join ', ')), turning it off again"
                 Run-Mmt (@('/disable') + @($left | ForEach-Object { $_.Name }))
                 $final = Wait-Layout $noPhysical 8
             }
@@ -336,6 +377,7 @@ try {
 
         $anyPhysical = { param($s) @(Get-ActivePhysical $s).Count -gt 0 }
         if (-not (& $anyPhysical $snapBlocks)) {
+            Log 'no physical screen is on, waking all screens (DisplaySwitch /extend)'
             Start-Process -FilePath "$env:windir\System32\DisplaySwitch.exe" -ArgumentList '/extend' -Wait
             $snapBlocks = Wait-Layout $anyPhysical 10
         }
@@ -343,6 +385,7 @@ try {
         Resolve-Ids $layout $snapBlocks | Out-Null
         Write-Cfg $phys $layout
 
+        Log 'loading your saved physical layout'
         Run-Mmt '/LoadConfig', $phys
         $wantedIds = @($wanted | ForEach-Object { $_.MonitorID })
         $after = Wait-Layout { param($s) @($s | Where-Object { $_.MonitorID -in $wantedIds -and (Test-Active $_) }).Count -ge $wantedIds.Count } 10
@@ -376,6 +419,7 @@ try {
         else {
             # /disable can be ignored just like /enable sometimes is, so retry before giving up.
             $isVirtualOff = { param($s) -not (Get-ActiveVirtual $s) }
+            Log "turning the virtual display off ($($vNow.Name))"
             $check = $after
             for ($attempt = 1; $attempt -le 3 -and -not (& $isVirtualOff $check); $attempt++) {
                 Run-Mmt '/disable', (Get-ActiveVirtual $check).Name
@@ -397,6 +441,13 @@ try {
 }
 catch {
     Log "ERROR: $($_.Exception.Message)"
+    # Leave the message on screen long enough to read before the window closes.
+    try {
+        Write-Host ''
+        Write-Host "  Something went wrong - details above and in $log. This window closes in 15 s." -ForegroundColor Red
+        Start-Sleep -Seconds 15
+    }
+    catch { }
     exit 1
 }
 finally {

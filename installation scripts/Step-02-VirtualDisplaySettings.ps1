@@ -8,17 +8,17 @@ function Parse-Resolution([string]$text) {
 }
 
 function Ask-Resolution {
-    Say 'Resolution of the virtual screen:'
-    Say '  1) 3840x2160 (4K)   [default]'
+    Say 'Resolution of the virtual screen:' 'Yellow'
+    Say '  1) 3840x2160 (4K)   default'
     Say '  2) 2560x1440'
     Say '  3) 1920x1080'
     Say '  4) custom (for example 5120x1440)'
     while ($true) {
-        $a = (Read-Host 'Choose 1-4, or type WIDTHxHEIGHT directly').Trim()
+        $a = (Ask 'Choose 1-4, or type WIDTHxHEIGHT directly' '1').Trim()
         if ($a -eq '' -or $a -eq '1') { return @(3840, 2160) }
         if ($a -eq '2') { return @(2560, 1440) }
         if ($a -eq '3') { return @(1920, 1080) }
-        if ($a -eq '4') { $a = (Read-Host 'Type WIDTHxHEIGHT').Trim() }
+        if ($a -eq '4') { $a = (Ask 'Type WIDTHxHEIGHT').Trim() }
         $r = Parse-Resolution $a
         if ($r) { return $r }
         Say 'Not a valid resolution. Examples: 3840x2160, 2560x1440 (allowed range 640x480 to 7680x4320).' 'Yellow'
@@ -27,7 +27,7 @@ function Ask-Resolution {
 
 function Ask-Refresh {
     while ($true) {
-        $a = (Read-Host 'Refresh rate in Hz [60]').Trim()
+        $a = (Ask 'Refresh rate in Hz' '60').Trim()
         if ($a -eq '') { return 60 }
         $n = 0
         if ([int]::TryParse($a, [ref]$n) -and $n -ge 24 -and $n -le 500) { return $n }

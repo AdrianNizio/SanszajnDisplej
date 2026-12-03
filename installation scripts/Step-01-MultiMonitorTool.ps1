@@ -40,7 +40,7 @@ else {
         }
     }
     if (-not $script:mmt) {
-        $p = (Read-Host 'Path to an existing MultiMonitorTool.exe (leave empty to quit)').Trim().Trim('"')
+        $p = (Ask 'Path to an existing MultiMonitorTool.exe' 'leave empty to quit').Trim().Trim('"')
         if ($p -and (Test-Path $p)) { $script:mmt = $p }
         else { throw 'MultiMonitorTool is required. Install it and run this installer again.' }
     }

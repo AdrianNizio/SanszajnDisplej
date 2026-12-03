@@ -16,22 +16,137 @@ $Stamp       = Get-Date -Format 'yyyyMMdd-HHmmss'
 $DisplaySwitchExe = Join-Path $env:windir 'System32\DisplaySwitch.exe'
 
 # ---------------------------------------------------------------- UI helpers
-function Say([string]$msg, [string]$color = 'Gray') { Write-Host $msg -ForegroundColor $color }
+# Quiet, aligned output: a colored status mark in a narrow left gutter, text in one column, long lines
+# wrapped with a hanging indent. Glyphs are built from char codes so this file stays pure ASCII.
+# Windows Terminal (WT_SESSION) gets the nicer marks; the classic console falls back to ones its
+# default fonts can draw.
+$script:UiFancy = [bool]($env:WT_SESSION -or $env:TERM_PROGRAM)
+$script:Glyph = @{
+    Ok     = if ($script:UiFancy) { [string][char]0x2713 } else { [string][char]0x221A }   # check / square root
+    Fail   = if ($script:UiFancy) { [string][char]0x2715 } else { 'x' }                    # multiplication x
+    Warn   = '!'
+    Info   = [string][char]0x203A                                                         # single right angle quote
+    Ask    = '?'
+    Bullet = [string][char]0x2022                                                         # bullet
+    Rule   = [string][char]0x2500                                                         # box drawing horizontal
+    DotOn  = [string][char]0x25CF                                                         # black circle
+    DotOff = [string][char]0x25CB                                                         # white circle
+}
+$script:UiGutter = '     '   # 2 spaces + mark + 2 spaces: every line of text starts in this column
+
+function Get-UiWidth {
+    $w = 100
+    try { $w = [Console]::WindowWidth } catch { }
+    [Math]::Max(40, [Math]::Min($w - 1, 100))
+}
+
+# Writes $text starting at the current column, wrapping at word boundaries; continuation lines get $indent.
+function Write-Wrapped([string]$text, [string]$indent, [ConsoleColor]$color, [int]$firstWidth) {
+    $width = Get-UiWidth
+    $avail = $firstWidth
+    $line = ''
+    foreach ($word in ($text -split ' ')) {
+        $candidate = if ($line -eq '') { $word } else { "$line $word" }
+        if ($candidate.Length -gt $avail -and $line -ne '') {
+            Write-Host $line -ForegroundColor $color
+            Write-Host $indent -NoNewline
+            $avail = $width - $indent.Length
+            $line = $word
+        }
+        else { $line = $candidate }
+    }
+    Write-Host $line -ForegroundColor $color
+}
+
+function Say([string]$msg, [string]$color = 'Gray') {
+    $width = Get-UiWidth
+    $trimmed = $msg.TrimStart()
+    $lead = $msg.Length - $trimmed.Length
+
+    # Section labels ("What to expect:") -> small grey caps, no mark.
+    if ($color -eq 'Yellow' -and $lead -eq 0 -and $msg.EndsWith(':')) {
+        Write-Host ''
+        Write-Host ($script:UiGutter + $msg.TrimEnd(':').ToUpper()) -ForegroundColor DarkGray
+        return
+    }
+
+    $marks = @{
+        Green  = @($script:Glyph.Ok, 'Green', 'White')
+        Red    = @($script:Glyph.Fail, 'Red', 'White')
+        Yellow = @($script:Glyph.Warn, 'Yellow', 'Gray')
+        Cyan   = @($script:Glyph.Info, 'Cyan', 'White')
+    }
+    if ($marks.ContainsKey($color) -and $lead -eq 0) {
+        $m = $marks[$color]
+        Write-Host '  ' -NoNewline
+        Write-Host $m[0] -ForegroundColor $m[1] -NoNewline
+        Write-Host '  ' -NoNewline
+        Write-Wrapped $msg $script:UiGutter $m[2] ($width - $script:UiGutter.Length)
+        return
+    }
+
+    # Plain and indented text. "  - item" becomes a bullet; other indents are kept relative to the column.
+    $textColor = if ($color -eq 'DarkGray') { 'DarkGray' } elseif ($color -eq 'Gray') { 'Gray' } else { $color }
+    if ($trimmed.StartsWith('- ')) {
+        $body = $trimmed.Substring(2)
+        Write-Host ($script:UiGutter + (' ' * [Math]::Max(0, $lead - 2))) -NoNewline
+        Write-Host ($script:Glyph.Bullet + ' ') -ForegroundColor DarkGray -NoNewline
+        $indent = $script:UiGutter + (' ' * ([Math]::Max(0, $lead - 2) + 2))
+        Write-Wrapped $body $indent $textColor ($width - $indent.Length)
+        return
+    }
+    $indent = $script:UiGutter + (' ' * [Math]::Max(0, $lead - 2))
+    Write-Host $indent -NoNewline
+    Write-Wrapped $trimmed $indent $textColor ($width - $indent.Length)
+}
 
 function Step([string]$title) {
     Write-Host ''
-    Write-Host ('=== ' + $title + ' ===') -ForegroundColor Cyan
+    Write-Host ''
+    if ($title -match '^Step (\d+)/(\d+):\s*(.+)$') {
+        $n = [int]$matches[1]; $total = [int]$matches[2]; $name = $matches[3]
+        Write-Host '  ' -NoNewline
+        Write-Host ($script:Glyph.DotOn * $n) -ForegroundColor Cyan -NoNewline
+        Write-Host ($script:Glyph.DotOff * ($total - $n)) -ForegroundColor DarkGray -NoNewline
+        Write-Host ("   Step $n of $total") -ForegroundColor DarkGray
+    }
+    else { $name = $title }
+    Write-Host ('  ' + $name) -ForegroundColor White
+    Write-Host ('  ' + ($script:Glyph.Rule * [Math]::Min($name.Length, (Get-UiWidth) - 2))) -ForegroundColor DarkGray
+    Write-Host ''
+}
+
+# Styled replacement for Read-Host: "  ?  question  hint  > answer"
+function Ask([string]$question, [string]$hint = '') {
+    Write-Host ''
+    Write-Host '  ' -NoNewline
+    Write-Host $script:Glyph.Ask -ForegroundColor Cyan -NoNewline
+    Write-Host ('  ' + $question) -ForegroundColor White -NoNewline
+    if ($hint) { Write-Host ('  ' + $hint) -ForegroundColor DarkGray -NoNewline }
+    Write-Host ('  ' + $script:Glyph.Info + ' ') -ForegroundColor Cyan -NoNewline
+    $a = Read-Host
+    if ($null -eq $a) { '' } else { $a }
 }
 
 function Ask-YesNo([string]$question, [bool]$default = $true) {
-    $hint = if ($default) { '[Y/n]' } else { '[y/N]' }
+    $hint = if ($default) { 'Y/n' } else { 'y/N' }
     while ($true) {
-        $a = (Read-Host "$question $hint").Trim().ToLower()
+        $a = (Ask $question $hint).Trim().ToLower()
         if ($a -eq '') { return $default }
         if ($a -eq 'y' -or $a -eq 'yes') { return $true }
         if ($a -eq 'n' -or $a -eq 'no') { return $false }
         Say 'Please answer y or n.' 'Yellow'
     }
+}
+
+function Show-Banner {
+    try { $Host.UI.RawUI.WindowTitle = 'Sunshine Display Switch - Setup' } catch { }
+    Write-Host ''
+    Write-Host ''
+    Write-Host ($script:UiGutter + 'Sunshine Display Switch') -ForegroundColor White
+    Write-Host ($script:UiGutter + 'A virtual screen for streaming. Your real screens step aside, then come back.') -ForegroundColor DarkGray
+    Write-Host ''
+    Say 'Installs what is missing, sets up the scripts, and tests them with a black-screen failsafe. Nothing is installed without asking first.'
 }
 
 # ---------------------------------------------------------------- config helpers

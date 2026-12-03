@@ -179,8 +179,11 @@ if (Test-Path '$flagPath') {
         Run-Mmt '/LoadConfig', $physCfg
         Start-Sleep -Seconds 3
 
-        Say 'Starting the test in:'
-        foreach ($s in 5, 4, 3, 2, 1) { Write-Host "  $s" -ForegroundColor Yellow; Start-Sleep -Seconds 1 }
+        foreach ($s in 5, 4, 3, 2, 1) {
+            Write-Host ("`r" + $script:UiGutter + "Starting the test in $s ") -ForegroundColor Yellow -NoNewline
+            Start-Sleep -Seconds 1
+        }
+        Write-Host ''
 
         & (Join-Path $InstallDir 'do.bat') | Out-Null
         $state1 = Get-LayoutState (Join-Path $InstallDir 'test-snapshot.cfg')

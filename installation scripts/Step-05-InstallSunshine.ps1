@@ -32,7 +32,7 @@ else {
             Say 'Opening the Sunshine releases page; download and run the Windows .msi from there.' 'Yellow'
             Start-Process 'https://github.com/LizardByte/Sunshine/releases/latest'
         }
-        [void](Read-Host 'When the Sunshine installer has finished, press Enter here to continue')
+        [void](Ask 'When the Sunshine installer has finished, press Enter to continue')
         if (Test-SunshineInstalled) { Say 'Sunshine detected.' 'Green' }
         else { Say 'Could not confirm the Sunshine install. You can install it later; the display scripts do not depend on it.' 'Yellow' }
     }

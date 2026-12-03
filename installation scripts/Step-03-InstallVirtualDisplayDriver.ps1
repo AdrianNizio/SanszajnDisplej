@@ -42,7 +42,7 @@ else {
     Say '  - Your screens may flicker or go black for a few seconds while the driver loads.'
     Say '  - If the driver has a Visual C++ runtime error later, install the latest Microsoft Visual C++ Redistributable.'
     Write-Host ''
-    [void](Read-Host 'Press Enter to start the VDD installation (close this window to quit)')
+    [void](Ask 'Press Enter to start the VDD installation' 'or close this window to quit')
     $winget = Get-Command winget -ErrorAction SilentlyContinue
     if ($winget) {
         & winget install --id=VirtualDrivers.Virtual-Display-Driver -e --accept-package-agreements --accept-source-agreements
@@ -54,7 +54,7 @@ else {
         if (-not (Install-FromGitHubRelease 'VirtualDrivers/Virtual-Display-Driver' '(?i)setup.*\.exe$|installer.*\.exe$|\.exe$')) {
             Say 'Opening the VDD releases page. Download the latest driver installer, run it, and click Install.'
             Start-Process 'https://github.com/VirtualDrivers/Virtual-Display-Driver/releases'
-            [void](Read-Host 'When the installation has finished, press Enter')
+            [void](Ask 'When the installation has finished, press Enter')
         }
         Start-Sleep -Seconds 3
     }

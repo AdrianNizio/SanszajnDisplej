@@ -73,9 +73,7 @@ $stepFiles = @(
 
 try {
     Clear-Host
-    Say 'Sunshine virtual display switcher - master installer' 'Cyan'
-    Say 'It installs what is missing, sets up the scripts, and tests them with a black-screen failsafe.'
-    Say 'Nothing is installed without asking first.'
+    Show-Banner
 
     foreach ($stepFile in $stepFiles) {
         $stepPath = Join-Path $stepDirectory $stepFile
@@ -98,6 +96,5 @@ finally {
     if ($transcriptOn) { try { Stop-Transcript | Out-Null } catch { } }
 }
 
-Write-Host ''
-[void](Read-Host 'Press Enter to close this window')
+[void](Ask 'Press Enter to close this window')
 exit $exitCode
