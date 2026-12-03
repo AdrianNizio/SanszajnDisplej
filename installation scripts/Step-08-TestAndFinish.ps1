@@ -1,3 +1,33 @@
+function Invoke-Failsafe {
+    Say 'Failsafe: waking all screens...' 'Yellow'
+    try {
+        # /extend wakes every connected display. (/internal means "PC screen only" on the PRIMARY display,
+        # which is the virtual one while a stream is active, so it would not bring the real screens back.)
+        Start-Process -FilePath $DisplaySwitchExe -ArgumentList '/extend' -Wait
+        Start-Sleep -Seconds 5
+        $p = Join-Path $InstallDir 'physical.cfg'
+        if ((Test-Path $p) -and $script:mmt) {
+            Run-Mmt '/LoadConfig', $p
+            Start-Sleep -Seconds 3
+        }
+    }
+    catch { Say ('Failsafe error: ' + $_.Exception.Message) 'Red' }
+}
+
+function Get-LayoutState([string]$path) {
+    $blocks = Save-Snapshot $path
+    $virtOn = $false
+    $physOn = 0
+    foreach ($b in $blocks) {
+        $active = [int]$b.Width -gt 0
+        if ($b.MonitorID -eq $script:VirtualId) { if ($active) { $virtOn = $true } }
+        elseif ($script:PhysicalIds -contains $b.MonitorID -and $active) { $physOn++ }
+    }
+    [pscustomobject]@{ VirtualOn = $virtOn; PhysOn = $physOn; PhysTotal = $script:PhysicalIds.Count }
+}
+
+# Adds do.bat/undo.bat to global_prep_cmd in <Sunshine>\config\sunshine.conf.
+# Keeps every other line and any existing global_prep_cmd entries. Returns 'added', 'already' or 'created'.
 function Set-SunshineGlobalPrep([string]$sunshineDir) {
     $confDir  = Join-Path $sunshineDir 'config'
     $conf     = Join-Path $confDir 'sunshine.conf'
@@ -48,6 +78,7 @@ function Set-SunshineGlobalPrep([string]$sunshineDir) {
     if ($existed) { return 'added' } else { return 'created' }
 }
 
+# Asks, edits sunshine.conf and offers a service restart. Returns $true if Sunshine is now configured.
 function Add-ToSunshine {
     $sunDir = Find-SunshineDir
     if (-not $sunDir) {
@@ -86,32 +117,29 @@ function Add-ToSunshine {
     return $true
 }
 
-function Invoke-Failsafe {
-    Say 'Failsafe: waking all screens...' 'Yellow'
-    try {
-        # /extend wakes every connected display. (/internal means "PC screen only" on the PRIMARY display,
-        # which is the virtual one while a stream is active, so it would not bring the real screens back.)
-        Start-Process -FilePath $DisplaySwitchExe -ArgumentList '/extend' -Wait
-        Start-Sleep -Seconds 5
-        $p = Join-Path $InstallDir 'physical.cfg'
-        if ((Test-Path $p) -and $script:mmt) {
-            Run-Mmt '/LoadConfig', $p
-            Start-Sleep -Seconds 3
-        }
-    }
-    catch { Say ('Failsafe error: ' + $_.Exception.Message) 'Red' }
+$RestoreTaskName = 'Sunshine Display Restore (Logon)'
+# Older installs also registered a boot-time SYSTEM task. It ran in session 0, where display changes do
+# nothing, and raced the logon task over the same files, so it is removed.
+$ObsoleteRestoreTaskName = 'Sunshine Display Restore (Startup)'
+
+# Safety net: runs undo.bat at every logon (in the user's session, where display changes are reliable),
+# so a PC that went down while in virtual-only mode comes back with real screens.
+function Register-RestoreTasks {
+    $undo = Join-Path $InstallDir 'undo.bat'
+    $action = New-ScheduledTaskAction -Execute "$env:windir\System32\cmd.exe" -Argument ('/c "{0}"' -f $undo)
+    $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 5)
+
+    $t = New-ScheduledTaskTrigger -AtLogOn
+    $t.Delay = 'PT10S'
+    $p = New-ScheduledTaskPrincipal -GroupId 'S-1-5-32-545' -RunLevel Highest
+    Register-ScheduledTask -TaskName $RestoreTaskName -Action $action -Trigger $t -Principal $p -Settings $settings -Force | Out-Null
 }
 
-function Get-LayoutState([string]$path) {
-    $blocks = Save-Snapshot $path
-    $virtOn = $false
-    $physOn = 0
-    foreach ($b in $blocks) {
-        $active = [int]$b.Width -gt 0
-        if ($b.MonitorID -eq $script:VirtualId) { if ($active) { $virtOn = $true } }
-        elseif ($script:PhysicalIds -contains $b.MonitorID -and $active) { $physOn++ }
+function Remove-ObsoleteRestoreTask {
+    if (Get-ScheduledTask -TaskName $ObsoleteRestoreTaskName -ErrorAction SilentlyContinue) {
+        Unregister-ScheduledTask -TaskName $ObsoleteRestoreTaskName -Confirm:$false
+        Say "Removed the old boot-time task '$ObsoleteRestoreTaskName' (it could not change displays and raced the logon task)." 'Green'
     }
-    [pscustomobject]@{ VirtualOn = $virtOn; PhysOn = $physOn; PhysTotal = $script:PhysicalIds.Count }
 }
 
 Step 'Step 8/8: Safe test'
@@ -211,6 +239,7 @@ if (Test-Path '$flagPath') {
     }
 }
 
+# ------------------------------------------------------------ done
 if ($exitCode -eq 0) {
     Step 'Add the scripts to Sunshine'
     $added = $false
@@ -220,6 +249,20 @@ if ($exitCode -eq 0) {
     else {
         Say 'The test was skipped, so Sunshine''s config is left alone by default.' 'Yellow'
         if (Ask-YesNo 'Add the scripts to Sunshine anyway (untested)?' $false) { $added = Add-ToSunshine }
+    }
+
+    Step 'Restore screens at logon (required so undo.bat still runs after a crash/power loss)'
+    try { Remove-ObsoleteRestoreTask } catch { Say ('Could not remove the old boot-time task: ' + $_.Exception.Message) 'Yellow' }
+    $taskExists = [bool](Get-ScheduledTask -TaskName $RestoreTaskName -ErrorAction SilentlyContinue)
+    if ($taskExists) {
+        Say 'The logon restore task is already registered.' 'Green'
+    }
+    else {
+        Say 'Registering a scheduled task that runs undo.bat at every logon, 10 seconds after, in your session (no prompt - this is needed for the real screens to come back on their own).'
+        Say 'Result: if the PC was shut down while in virtual-only mode, the real screens come back by themselves.'
+        Say 'Running undo.bat when no stream is active is harmless (it just re-applies your normal layout).'
+        try { Register-RestoreTasks; Say ('Registered. Remove "' + $RestoreTaskName + '" in Task Scheduler if you ever want to disable this.') 'Green' }
+        catch { Say ('Could not register the task: ' + $_.Exception.Message) 'Yellow' }
     }
 
     Step 'Done'

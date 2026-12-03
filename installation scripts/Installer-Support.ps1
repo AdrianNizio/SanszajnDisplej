@@ -1,6 +1,6 @@
 <#
     Shared constants and helpers used by multiple installer steps.
-    Step-specific code belongs in its Step-*.ps1 file.
+    Step-specific code (including functions only one step needs) belongs in its Step-*.ps1 file.
 #>
 
 $ErrorActionPreference = 'Stop'
@@ -66,22 +66,27 @@ function Save-Snapshot([string]$path) {
     Read-Cfg $path
 }
 
-# ---------------------------------------------------------------- detection helpers
-
-function Get-Vdd {
-    @(Get-PnpDevice -Class Display -ErrorAction SilentlyContinue | Where-Object {
-        $device = $_
-        $hardwareIds = @((Get-PnpDeviceProperty -InstanceId $device.InstanceId -KeyName 'DEVPKEY_Device_HardwareIds' -ErrorAction SilentlyContinue).Data)
-        $device.Status -eq 'OK' -and ($device.FriendlyName -match 'Virtual Display Driver' -or $hardwareIds -contains 'Root\MttVDD')
-    })
+# Writes text as ASCII with CRLF line endings; backs up an existing, different file first.
+function Write-FileSafe([string]$path, [string]$content) {
+    $text = ($content -replace "`r?`n", "`r`n")
+    if (Test-Path $path) {
+        $old = [IO.File]::ReadAllText($path)
+        if ($old -ne $text) { Copy-Item -Path $path -Destination "$path.bak-$Stamp" -Force }
+    }
+    [IO.File]::WriteAllText($path, $text, [Text.Encoding]::ASCII)
 }
 
-function Test-VddInstalled {
-    if (@(Get-Vdd).Count -gt 0) { return $true }
-    $monitor = Get-PnpDevice -Class Monitor -ErrorAction SilentlyContinue | Where-Object {
-        $_.Status -eq 'OK' -and $_.InstanceId -match '^DISPLAY\\MTT1337\\'
-    } | Select-Object -First 1
-    return $null -ne $monitor
+# ---------------------------------------------------------------- detection helpers
+function Get-Vdd {
+    # Match by hardware ID (stable across VDD versions) or by any of the names the driver has used.
+    $found = @()
+    foreach ($d in @(Get-PnpDevice -ErrorAction SilentlyContinue)) {
+        if ($d.Class -ne 'Display' -and $d.InstanceId -notmatch '^ROOT\\DISPLAY\\') { continue }
+        $hw = @()
+        try { $hw = @((Get-PnpDeviceProperty -InstanceId $d.InstanceId -KeyName 'DEVPKEY_Device_HardwareIds' -ErrorAction Stop).Data) } catch { }
+        if (($hw -match 'mttvdd|iddsample') -or ($d.FriendlyName -match 'Virtual Display Driver|MttVDD|IddSample|VDD by MTT')) { $found += $d }
+    }
+    return , @($found)
 }
 
 # Returns the folder that contains sunshine.exe (and the config folder), or $null.
@@ -117,8 +122,11 @@ function Find-SunshineDir {
     return $null
 }
 
-# ---------------------------------------------------------------- failsafe + test helpers
+# ---------------------------------------------------------------- failsafe + recovery helpers
 
+# Best-effort recovery when a later step throws after the screen topology has already been touched
+# (from Step 7 onward): wake every connected screen and try to leave a verified physical display as
+# primary with the virtual one off, instead of leaving the user stuck on a black screen.
 function Restore-PhysicalDisplays {
     if (-not $script:mmt -or -not (Test-Path $script:mmt)) { throw 'MultiMonitorTool is unavailable.' }
 
@@ -134,7 +142,21 @@ function Restore-PhysicalDisplays {
         throw 'Windows did not expose an active physical monitor; the virtual display was left unchanged.'
     }
 
-    $primary = @($physical | Where-Object { $_.MonitorID -match 'BOE|AUO|LGD|SDC' } | Select-Object -First 1)
+    # Prefer the screen that sits at 0,0 in the saved physical layout (matched by model, since Windows can
+    # renumber the instance part of a MonitorID), then whatever is at 0,0 now, then the first active one.
+    $primary = @()
+    $physCfgPath = Join-Path $InstallDir 'physical.cfg'
+    if (Test-Path $physCfgPath) {
+        $savedMain = Read-Cfg $physCfgPath | Where-Object {
+            [int]$_.Width -gt 0 -and [int]$_.PositionX -eq 0 -and [int]$_.PositionY -eq 0
+        } | Select-Object -First 1
+        if ($savedMain) {
+            $model = ($savedMain.MonitorID -split '\\')[1]
+            $primary = @($physical | Where-Object { $_.MonitorID -eq $savedMain.MonitorID } | Select-Object -First 1)
+            if ($primary.Count -eq 0) { $primary = @($physical | Where-Object { ($_.MonitorID -split '\\')[1] -eq $model } | Select-Object -First 1) }
+        }
+    }
+    if ($primary.Count -eq 0) { $primary = @($physical | Where-Object { [int]$_.PositionX -eq 0 -and [int]$_.PositionY -eq 0 } | Select-Object -First 1) }
     if ($primary.Count -eq 0) { $primary = @($physical | Select-Object -First 1) }
     Run-Mmt '/SetPrimary', $primary[0].Name
 

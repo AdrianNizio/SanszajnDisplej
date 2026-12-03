@@ -35,23 +35,57 @@ function Ask-Refresh {
     }
 }
 
+# Reads the current VDD settings file, or $null if it is missing/unreadable.
+function Read-VddSettings {
+    try {
+        $x = [xml](Get-Content -Path $VddSettings -Raw)
+        $r = $x.DocumentElement.SelectSingleNode('resolutions/resolution')
+        $w = [int]$r.SelectSingleNode('width').InnerText
+        $h = [int]$r.SelectSingleNode('height').InnerText
+        $f = [int][math]::Round([double]$r.SelectSingleNode('refresh_rate').InnerText)
+        if ($w -le 0 -or $h -le 0 -or $f -le 0) { return $null }
+        $hn = $x.DocumentElement.SelectSingleNode('options/HDRPlus')
+        $hdrOn = ($null -ne $hn -and $hn.InnerText.Trim().ToLower() -eq 'true')
+        return [pscustomobject]@{ Width = $w; Height = $h; Hz = $f; Hdr = $hdrOn }
+    }
+    catch { return $null }
+}
+
 Step 'Step 2/8: Virtual Display Driver - how should the virtual screen look?'
-$vddFound = @(Get-Vdd)
-if ((Test-VddInstalled)) {
-    Say 'Virtual Display Driver is already installed. Its settings file will be updated with your answers.' 'Green'
+$vddFound = Get-Vdd
+$keepVdd = $false
+if ($vddFound.Count -gt 0 -and (Test-Path $VddSettings)) {
+    Say 'Virtual Display Driver is already installed and has a settings file.' 'Green'
+    $cur = Read-VddSettings
+    if ($cur) {
+        Say ('Current settings: {0}x{1} @ {2} Hz, HDR {3}' -f $cur.Width, $cur.Height, $cur.Hz, $(if ($cur.Hdr) { 'on' } else { 'off' }))
+        if (Ask-YesNo 'Keep the existing VDD settings and change nothing?') {
+            $keepVdd = $true
+            $width = $cur.Width; $height = $cur.Height; $hz = $cur.Hz; $hdr = $cur.Hdr
+            Say 'Keeping the existing settings. The settings file will not be touched and the driver will not be restarted.' 'Green'
+        }
+    }
+    else {
+        Say 'The existing settings file could not be read, so new settings are needed.' 'Yellow'
+    }
+}
+elseif ($vddFound.Count -gt 0) {
+    Say 'Virtual Display Driver is already installed, but has no settings file yet. One will be created from your answers.' 'Green'
 }
 else {
     Say 'Virtual Display Driver (VDD) is not installed yet. It is installed in step 3 after your answers.'
 }
-Write-Host ''
-$res = Ask-Resolution
-$width = $res[0]
-$height = $res[1]
-Write-Host ''
-Say 'HDR: makes the driver advertise HDR support (needs Windows 11 23H2 or newer; you still switch HDR on in Windows display settings).'
-$hdr = Ask-YesNo 'Enable HDR on the virtual screen?' $true
-Write-Host ''
-$hz = Ask-Refresh
-Write-Host ''
-Say ('Virtual screen: {0}x{1} @ {2} Hz, HDR {3}' -f $width, $height, $hz, $(if ($hdr) { 'on' } else { 'off' })) 'Green'
-if (-not (Ask-YesNo 'Continue with these settings?')) { throw 'Cancelled. Run the installer again to choose different settings.' }
+if (-not $keepVdd) {
+    Write-Host ''
+    $res = Ask-Resolution
+    $width = $res[0]
+    $height = $res[1]
+    Write-Host ''
+    Say 'HDR: makes the driver advertise HDR support (needs Windows 11 23H2 or newer; you still switch HDR on in Windows display settings).'
+    $hdr = Ask-YesNo 'Enable HDR on the virtual screen?' $true
+    Write-Host ''
+    $hz = Ask-Refresh
+    Write-Host ''
+    Say ('Virtual screen: {0}x{1} @ {2} Hz, HDR {3}' -f $width, $height, $hz, $(if ($hdr) { 'on' } else { 'off' })) 'Green'
+    if (-not (Ask-YesNo 'Continue with these settings?')) { throw 'Cancelled. Run the installer again to choose different settings.' }
+}

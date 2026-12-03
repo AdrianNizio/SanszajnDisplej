@@ -9,7 +9,6 @@ function Find-Mmt {
 
 Step 'Step 1/8: MultiMonitorTool (NirSoft)'
 $script:mmt = Find-Mmt
-$mmtFromTemp = $false
 if ($script:mmt) {
     Say "Found MultiMonitorTool: $script:mmt" 'Green'
     Say 'It will be used as it is. Nothing to download.'
@@ -29,9 +28,11 @@ else {
             $exe = Join-Path $out 'MultiMonitorTool.exe'
             if (-not (Test-Path $exe)) { throw 'MultiMonitorTool.exe was not found inside the downloaded zip.' }
             Unblock-File -Path $exe -ErrorAction SilentlyContinue
-            $script:mmt = $exe
-            $mmtFromTemp = $true
-            Say 'Downloaded. It will be copied into C:\Sunshine in step 6.' 'Green'
+            New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
+            $target = Join-Path $InstallDir 'MultiMonitorTool.exe'
+            Copy-Item -Path $exe -Destination $target -Force
+            $script:mmt = $target
+            Say "Downloaded and installed to $target" 'Green'
         }
         catch {
             Say ('Download failed: ' + $_.Exception.Message) 'Red'

@@ -29,9 +29,9 @@ function Set-VirtualBlock($b, [int]$w, [int]$h, [int]$hz) {
 function Write-Cfg([string]$path, $blocks) {
     $out = @()
     $i = 0
-    foreach ($block in $blocks) {
+    foreach ($b in $blocks) {
         $out += "[Monitor$i]"
-        foreach ($key in $block.Keys) { $out += "$key=$($block[$key])" }
+        foreach ($k in $b.Keys) { $out += "$k=$($b[$k])" }
         $i++
     }
     Set-Content -Path $path -Value $out -Encoding ASCII
@@ -46,27 +46,7 @@ Start-Sleep -Seconds 5
 $masterPath = Join-Path $InstallDir 'master.cfg'
 $all = Save-Snapshot $masterPath
 $mons = @($all | Where-Object { $_.MonitorID })
-if ($mons.Count -lt 2) {
-    $vddMonitor = Get-PnpDevice -Class Monitor -ErrorAction SilentlyContinue |
-        Where-Object { $_.InstanceId -match '^DISPLAY\\MTT1337\\' -and $_.Status -eq 'OK' } |
-        Select-Object -First 1
-    $inactiveNames = @($all | Where-Object { -not $_.MonitorID -and $_.Name } | ForEach-Object { $_.Name })
-    if ($vddMonitor -and $inactiveNames.Count -gt 0) {
-        Say 'The virtual monitor exists but is inactive (common after Duplicate mode). Enabling it now...' 'Yellow'
-        foreach ($name in $inactiveNames) { Run-Mmt '/enable', $name }
-        Start-Sleep -Seconds 3
-        Start-Process -FilePath $DisplaySwitchExe -ArgumentList '/extend' -Wait
-        for ($attempt = 1; $attempt -le 5 -and $mons.Count -lt 2; $attempt++) {
-            Start-Sleep -Seconds 3
-            $all = Save-Snapshot $masterPath
-            $mons = @($all | Where-Object { $_.MonitorID })
-        }
-    }
-}
-if ($mons.Count -lt 2) {
-    $seen = @($all | ForEach-Object { "$($_.Name) ID='$($_.MonitorID)' $($_.Width)x$($_.Height)" }) -join '; '
-    throw "Fewer than two usable screens were detected after enabling Extend. MultiMonitorTool reported: $seen"
-}
+if ($mons.Count -lt 2) { throw 'Fewer than two screens were detected. Check that the virtual display driver is installed and your monitors are connected.' }
 
 Write-Host ''
 Say 'Screens found (saved to master.cfg for now):'
